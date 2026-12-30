@@ -1,0 +1,73 @@
+name: GM01 - GeoMeshy isolated smoke test
+on:
+  push:
+    branches: ['test/gm01-geomeshy']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gm01:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile unchanged GeoMeshy CLI
+        run: |
+          mkdir -p gm01-output/source
+          rustc --version | tee gm01-output/rust-version.txt
+          cargo build --locked -p geomeshy-cli --bin geomeshy
+          target/debug/geomeshy --help > gm01-output/cli-help.txt
+      - name: Create original GM01 test script
+        run: |
+          cat > gm01-output/source/concrete_barrier.rhai <<'RHAI'
+          // Technical sample only; not an approved FRONTLINE asset.
+          const TITLE = "GM01 - damaged concrete barrier";
+          const VIEWS = ["35,-25", "front", "side"];
+          const MATERIALS = #{
+              concrete: #{ color: 0x77756d, roughness: 0.94 },
+              aggregate: #{ color: 0x514f48, roughness: 0.95 },
+              steel: #{ color: 0x5f4636, metallic: 0.55, roughness: 0.75 }
+          };
+          fn build() {
+              let o = object("damaged_barrier");
+              o.box([0, 0.14, 0], [1.8, 0.28, 0.66], "concrete", #{ bevel: 0.04, jitter: 0.01 });
+              o.box([-0.14, 0.55, 0], [1.5, 0.62, 0.38], "concrete", #{ bevel: 0.05, jitter: 0.02 });
+              o.box([-0.43, 0.89, 0], [0.83, 0.12, 0.34], "concrete", #{ bevel: 0.035, jitter: 0.02 });
+              o.tube([[0.50, 0.70, -0.07], [0.70, 0.88, -0.04], [0.82, 0.89, 0.06]], 0.021, "steel", #{ segs: 6 });
+              o.tube([[0.46, 0.73, 0.10], [0.65, 0.79, 0.15], [0.76, 0.73, 0.21]], 0.019, "steel", #{ segs: 6 });
+              for i in 0..5 {
+                  let x = 0.48 + i * 0.11;
+                  o.box([x, 0.06, 0.29], [0.14, 0.12, 0.16], "aggregate", #{ bevel: 0.018, jitter: 0.02 });
+              }
+              o.finish(#{ ao: 0.65, ao_distance: 0.7, ground: 0 })
+          }
+          RHAI
+      - name: Generate examples and own asset
+        run: |
+          set -o pipefail
+          target/debug/geomeshy build examples/robot_arm/robot_detail.rhai examples/game_assets/supply_airship.rhai gm01-output/source/concrete_barrier.rhai --out gm01-output 2>&1 | tee gm01-output/build.log
+      - name: Validate GLB exports and render own asset
+        run: |
+          set -o pipefail
+          for f in gm01-output/robot_detail.glb gm01-output/supply_airship.glb gm01-output/concrete_barrier.glb; do
+            test -s "$f"
+            target/debug/geomeshy check "$f" | tee "${f%.glb}-check.json"
+          done
+          target/debug/geomeshy look gm01-output/source/concrete_barrier.rhai -o gm01-output/barrier-views.png
+          target/debug/geomeshy photo gm01-output/source/concrete_barrier.rhai -o gm01-output/barrier-photo.png --yaw 35 --pitch -18 --size 640x480 --samples 8
+      - name: Exercise texture baking
+        run: |
+          set -o pipefail
+          target/debug/geomeshy bake examples/game_assets/baked_shield.rhai --out gm01-output/baked --size 512 2>&1 | tee gm01-output/bake.log
+          test -s gm01-output/baked/baked_shield_baked.glb
+          target/debug/geomeshy check gm01-output/baked/baked_shield_baked.glb | tee gm01-output/baked/check.json
+      - name: Save inspection files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gm01-geomeshy-linux
+          path: gm01-output/
+          retention-days: 14
+          if-no-files-found: warn
